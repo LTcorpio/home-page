@@ -849,6 +849,12 @@ func main() {
 	mux.Handle("GET /icons/", http.StripPrefix("/icons/", http.FileServer(http.Dir(iconDir))))
 	if st, err := os.Stat(webRoot); webRoot != "" && err == nil && st.IsDir() {
 		mux.Handle("GET /assets/", noStore(http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(webRoot, "assets"))))))
+		// 站点图标不在 /assets 下，需单独托管；no-cache 便于更换图标后及时生效
+		mux.HandleFunc("GET /favicon.svg", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/svg+xml")
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFile(w, r, filepath.Join(webRoot, "favicon.svg"))
+		})
 		mux.HandleFunc("GET /{$}", serveIndex)                 // 首页
 		mux.HandleFunc("GET /admin", requireAdmin(serveIndex)) // 管理后台（仅管理员）
 		log.Printf("前端静态目录: %s", webRoot)
