@@ -18,6 +18,9 @@ export interface Item {
   probe: boolean
   sort: number
   hidden: boolean
+  maintenance: boolean
+  maintenance_note: string
+  is_new: boolean
   acl: string
   memo?: string
   created_at: string

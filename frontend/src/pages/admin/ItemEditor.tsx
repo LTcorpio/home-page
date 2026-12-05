@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { post, put } from '../../lib/api'
 import type { IconUploadResponse, Item, Group } from '../../lib/types'
 import { useToast } from '../../components/Toast'
+import { Switch } from '../../components/Switch'
 import { BusyLayer } from '../../components/Spinner'
 import { cx } from '../../components/ui'
 import {
@@ -59,6 +60,9 @@ export default function ItemEditor({
   const [container, setContainer] = useState(item?.container_name ?? '')
   const [lanUrl, setLanUrl] = useState(item?.lan_url ?? '')
   const [acl, setAcl] = useState(item?.acl ?? '')
+  const [maintenance, setMaintenance] = useState(item?.maintenance ?? false)
+  const [maintNote, setMaintNote] = useState(item?.maintenance_note ?? '')
+  const [isNew, setIsNew] = useState(item?.is_new ?? false)
   const [pendingIcon, setPendingIcon] = useState('')
   const [uploadCleared, setUploadCleared] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -147,6 +151,9 @@ export default function ItemEditor({
       lan_url: container.trim() ? lanUrl.trim() : '',
       probe: item ? item.probe : true,
       hidden: item ? item.hidden : false,
+      maintenance,
+      maintenance_note: maintNote.trim(),
+      is_new: isNew,
       acl: acl.trim(),
       memo: item?.memo ?? '',
       sort: item ? item.sort : 999,
@@ -394,6 +401,47 @@ export default function ItemEditor({
             填写后仅该组成员能看到此卡；管理员始终可见。组名来自 SSO 网关（可在「站点设置 →
             权限」维护候选组）。
           </div>
+        </div>
+      </div>
+
+      <div className={SECTION}>
+        <h4 className={SECTION_TITLE}>维护模式</h4>
+        <div className="flex items-center gap-2.5">
+          <span className="w-[104px] flex-none text-xs text-[#5f5458]">启用维护模式</span>
+          <Switch
+            checked={maintenance}
+            onChange={setMaintenance}
+            light
+            title="开启后卡片仍显示在首页，但点击不再打开页面，改为提示维护说明"
+          />
+        </div>
+        <div className={cx(FIELD, 'mt-3')}>
+          <label className={LABEL}>维护说明</label>
+          <textarea
+            value={maintNote}
+            onChange={(e) => setMaintNote(e.target.value)}
+            disabled={!maintenance}
+            rows={3}
+            placeholder="例如：本周六 22:00–24:00 升级存储，期间服务不可用。"
+            className={cx(INPUT, 'resize-y disabled:cursor-not-allowed disabled:opacity-55')}
+          />
+          <div className={SUB}>
+            维护模式下点击卡片或右上角扳手图标时展示这段文字；留空则提示「该服务维护中」。
+          </div>
+        </div>
+      </div>
+
+      <div className={SECTION}>
+        <h4 className={SECTION_TITLE}>上新标记</h4>
+        <div className="flex items-center gap-2.5">
+          <span className="w-[104px] flex-none text-xs text-[#5f5458]">标记为新</span>
+          <Switch
+            checked={isNew}
+            onChange={setIsNew}
+            light
+            title="开启后卡片整卡红描边 + 左上角「新」角标，由管理员手动关闭"
+          />
+          <span className={SUB}>用于标注最近上线的服务；需管理员手动关闭，不会自动过期。</span>
         </div>
       </div>
 

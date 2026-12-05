@@ -571,6 +571,7 @@ func normalizeLanURL(raw string) string {
 //   - 局域网地址只对「绑定了容器」的卡片开放：未绑定时一律清空，避免留下永远不会生效的配置
 //   - 已绑定时补全 scheme（http://ip:port）
 func sanitizeItem(it *Item) {
+	it.MaintNote = strings.TrimSpace(it.MaintNote)
 	if strings.TrimSpace(it.ContainerName) == "" {
 		it.LanURL = ""
 		return

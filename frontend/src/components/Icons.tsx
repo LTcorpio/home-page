@@ -25,6 +25,7 @@ export type IconName =
   | 'plus'
   | 'home'
   | 'probe'
+  | 'wrench'
 
 interface IconDef {
   sw: number
@@ -220,6 +221,12 @@ const ICONS: Record<IconName, IconDef> = {
     sw: 1.8,
     node: (
       <path d="M4 10.4 12 4l8 6.4V19a1.5 1.5 0 0 1-1.5 1.5h-3.7V15H9.2v5.5H5.5A1.5 1.5 0 0 1 4 19z" />
+    ),
+  },
+  wrench: {
+    sw: 2,
+    node: (
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
     ),
   },
 }

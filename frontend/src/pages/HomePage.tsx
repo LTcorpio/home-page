@@ -173,9 +173,17 @@ export default function HomePage() {
     return res?.error ? `：${res.error}` : ''
   }
 
+  const showMaintenance = (it: Item) => {
+    toast(`「${it.name}」维护中：${it.maintenance_note?.trim() || '该服务维护中'}`)
+  }
+
   const openItem = (it: Item) => {
     if (it.hidden) {
       toast(`「${it.name}」已禁用`)
+      return
+    }
+    if (it.maintenance) {
+      showMaintenance(it)
       return
     }
     const res = probes[it.id]
@@ -418,6 +426,9 @@ export default function HomePage() {
     let title = ''
     if (it.hidden) {
       dot = 'idle'
+    } else if (it.maintenance) {
+      dot = 'idle'
+      title = '维护中'
     } else if (res) {
       if (cDown) {
         dot = 'offline'
@@ -435,7 +446,7 @@ export default function HomePage() {
       dot = 'idle'
       title = '非网页地址，浏览器无法判定可达性'
     }
-    const dead = (!it.hidden && !!res && !res.online) || cDown
+    const dead = !it.maintenance && ((!it.hidden && !!res && !res.online) || cDown)
     return { dot, title, dead }
   }
 
@@ -698,6 +709,7 @@ export default function HomePage() {
                           showDesc={showDesc}
                           canMenu={canShowMenu(it)}
                           onOpen={openItem}
+                          onMaintenance={showMaintenance}
                           onMenu={(item, x, y) => setMenu({ x, y, itemId: item.id })}
                         />
                       )
@@ -791,6 +803,7 @@ function Card({
   showDesc,
   canMenu,
   onOpen,
+  onMaintenance,
   onMenu,
 }: {
   item: Item
@@ -800,6 +813,7 @@ function Card({
   showDesc: boolean
   canMenu: boolean
   onOpen: (item: Item) => void
+  onMaintenance: (item: Item) => void
   onMenu: (item: Item, x: number, y: number) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -854,11 +868,20 @@ function Card({
         'group relative flex w-full cursor-pointer items-center rounded-card bg-card transition-[background-color,box-shadow,opacity] duration-200 [-webkit-touch-callout:none]',
         !item.hidden &&
           !dead &&
+          !item.maintenance &&
           'hover:bg-card-hover hover:shadow-[0_0_20px_10px_rgba(0,0,0,0.2)]',
         item.hidden && 'cursor-default opacity-[0.45] hover:bg-card hover:shadow-none',
-        !item.hidden && dead && 'opacity-60 hover:bg-card hover:shadow-none',
+        (!item.hidden && dead) || (!item.hidden && item.maintenance)
+          ? 'opacity-60 hover:bg-card hover:shadow-none'
+          : '',
       )}
-      title={item.hidden ? '已禁用' : effURL(item)}
+      title={
+        item.hidden
+          ? '已禁用'
+          : item.maintenance
+            ? `维护中：${item.maintenance_note || '该服务维护中'}`
+            : effURL(item)
+      }
       onClick={() => {
         if (Date.now() - longPressAt.current < 600) {
           longPressAt.current = 0
@@ -879,10 +902,45 @@ function Card({
       }}
       onTouchCancel={cancel}
     >
-      <span
-        className={cx('absolute right-3 top-3 h-2 w-2 rounded-full', DOT_CLASS[dot])}
-        title={dotTitle}
-      />
+      {!item.hidden && (item.maintenance || item.is_new) && (
+        <span className="absolute left-0 top-0 inline-flex overflow-hidden rounded-tl-card rounded-br-[10px]">
+          {item.maintenance && (
+            <span
+              className="bg-[rgba(251,191,36,0.9)] px-[9px] py-[2px] text-[11px] font-medium text-[#3b2a08]"
+              title="维护中"
+            >
+              维护
+            </span>
+          )}
+          {item.is_new && (
+            <span
+              className="bg-[#b91c1c] px-[9px] py-[2px] text-[11px] font-medium text-white"
+              title="最近上新"
+            >
+              新
+            </span>
+          )}
+        </span>
+      )}
+      {item.maintenance && !item.hidden ? (
+        <button
+          type="button"
+          className="absolute right-[9px] top-[9px] inline-flex h-[22px] w-[22px] items-center justify-center rounded-full border-none bg-[rgba(251,191,36,0.16)] text-[#fbbf24] backdrop-blur-[6px] transition-colors duration-150 hover:bg-[rgba(251,191,36,0.3)]"
+          title="查看维护说明"
+          aria-label="查看维护说明"
+          onClick={(e) => {
+            e.stopPropagation()
+            onMaintenance(item)
+          }}
+        >
+          <Icon name="wrench" size={13} />
+        </button>
+      ) : (
+        <span
+          className={cx('absolute right-3 top-3 h-2 w-2 rounded-full', DOT_CLASS[dot])}
+          title={dotTitle}
+        />
+      )}
       <div className="flex w-16 flex-none items-center justify-center">
         <div className="flex h-[46px] w-[46px] items-center justify-center overflow-hidden rounded-xl">
           <ItemIcon item={item} />

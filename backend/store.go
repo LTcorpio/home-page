@@ -52,9 +52,12 @@ type Item struct {
 	LanURL        string `json:"lan_url"`        // 局域网直连地址（IP:端口）；仅绑定容器时可用，经 IP 访问首页时优先使用
 	Probe         bool   `json:"probe"`          // 是否参与在线状态探测
 	Sort          int    `json:"sort"`
-	Hidden        bool   `json:"hidden"`         // 禁用：不出现在首页且不参与探测
-	ACL           string `json:"acl"`            // 预留：允许访问的用户组，逗号分隔，留空=公开
-	Memo          string `json:"memo,omitempty"` // 管理员备忘录（凭证等，仅在 /admin 返回）
+	Hidden        bool   `json:"hidden"`           // 禁用：不出现在首页且不参与探测
+	Maintenance   bool   `json:"maintenance"`      // 维护模式：照常出现在首页，但点击卡片不跳转，改为提示维护说明
+	MaintNote     string `json:"maintenance_note"` // 维护说明：维护模式下点击卡片/图标时展示给访客
+	IsNew         bool   `json:"is_new"`           // 上新标记：管理员手动开关，首页整卡红描边 + 左上角「新」角标
+	ACL           string `json:"acl"`              // 预留：允许访问的用户组，逗号分隔，留空=公开
+	Memo          string `json:"memo,omitempty"`   // 管理员备忘录（凭证等，仅在 /admin 返回）
 	CreatedAt     string `json:"created_at"`
 	UpdatedAt     string `json:"updated_at"`
 
@@ -110,6 +113,9 @@ func migrate() {
 			probe          INTEGER NOT NULL DEFAULT 1,
 			sort           INTEGER NOT NULL DEFAULT 0,
 			hidden         INTEGER NOT NULL DEFAULT 0,
+			maintenance    INTEGER NOT NULL DEFAULT 0,
+			maintenance_note TEXT NOT NULL DEFAULT '',
+			is_new         INTEGER NOT NULL DEFAULT 0,
 			acl            TEXT NOT NULL DEFAULT '',
 			memo           TEXT NOT NULL DEFAULT '',
 			created_at     TEXT NOT NULL DEFAULT '',
@@ -130,6 +136,9 @@ func migrate() {
 	for _, col := range []struct{ table, name, ddl string }{
 		{"items", "memo", "ALTER TABLE items ADD COLUMN memo TEXT NOT NULL DEFAULT ''"},
 		{"items", "lan_url", "ALTER TABLE items ADD COLUMN lan_url TEXT NOT NULL DEFAULT ''"},
+		{"items", "maintenance", "ALTER TABLE items ADD COLUMN maintenance INTEGER NOT NULL DEFAULT 0"},
+		{"items", "maintenance_note", "ALTER TABLE items ADD COLUMN maintenance_note TEXT NOT NULL DEFAULT ''"},
+		{"items", "is_new", "ALTER TABLE items ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0"},
 		{"groups", "probe", "ALTER TABLE groups ADD COLUMN probe TEXT NOT NULL DEFAULT ''"},
 	} {
 		if !tableHasColumn(col.table, col.name) {
@@ -350,16 +359,18 @@ func reorderGroups(ids []int64) error {
 // --- 卡片 ---------------------------------------------------------------
 
 const itemCols = `id, group_id, name, url, description, icon_type, icon_value,
-	container_name, lan_url, probe, sort, hidden, acl, memo, created_at, updated_at`
+	container_name, lan_url, probe, sort, hidden, maintenance, maintenance_note, is_new, acl, memo, created_at, updated_at`
 
 func scanItem(rows *sql.Rows) (Item, error) {
 	var it Item
-	var probe, hidden int
+	var probe, hidden, maintenance, isNew int
 	err := rows.Scan(&it.ID, &it.GroupID, &it.Name, &it.URL, &it.Description,
 		&it.IconType, &it.IconValue, &it.ContainerName, &it.LanURL, &probe, &it.Sort, &hidden,
-		&it.ACL, &it.Memo, &it.CreatedAt, &it.UpdatedAt)
+		&maintenance, &it.MaintNote, &isNew, &it.ACL, &it.Memo, &it.CreatedAt, &it.UpdatedAt)
 	it.Probe = probe == 1
 	it.Hidden = hidden == 1
+	it.Maintenance = maintenance == 1
+	it.IsNew = isNew == 1
 	it.IconURL = it.iconURL()
 	return it, err
 }
@@ -399,10 +410,11 @@ func getItem(id int64) (*Item, error) {
 
 func createItem(it Item) (int64, error) {
 	res, err := db.Exec(`INSERT INTO items
-		(group_id, name, url, description, icon_type, icon_value, container_name, lan_url, probe, sort, hidden, acl, memo, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(group_id, name, url, description, icon_type, icon_value, container_name, lan_url, probe, sort, hidden, maintenance, maintenance_note, is_new, acl, memo, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.GroupID, it.Name, it.URL, it.Description, it.IconType, it.IconValue,
-		it.ContainerName, it.LanURL, boolInt(it.Probe), it.Sort, boolInt(it.Hidden), it.ACL, it.Memo, nowStr(), nowStr())
+		it.ContainerName, it.LanURL, boolInt(it.Probe), it.Sort, boolInt(it.Hidden),
+		boolInt(it.Maintenance), it.MaintNote, boolInt(it.IsNew), it.ACL, it.Memo, nowStr(), nowStr())
 	if err != nil {
 		return 0, err
 	}
@@ -411,10 +423,12 @@ func createItem(it Item) (int64, error) {
 
 func updateItem(it Item) error {
 	_, err := db.Exec(`UPDATE items SET group_id = ?, name = ?, url = ?, description = ?,
-		icon_type = ?, icon_value = ?, container_name = ?, lan_url = ?, probe = ?, sort = ?, hidden = ?, acl = ?, memo = ?, updated_at = ?
+		icon_type = ?, icon_value = ?, container_name = ?, lan_url = ?, probe = ?, sort = ?, hidden = ?,
+		maintenance = ?, maintenance_note = ?, is_new = ?, acl = ?, memo = ?, updated_at = ?
 		WHERE id = ?`,
 		it.GroupID, it.Name, it.URL, it.Description, it.IconType, it.IconValue,
-		it.ContainerName, it.LanURL, boolInt(it.Probe), it.Sort, boolInt(it.Hidden), it.ACL, it.Memo, nowStr(), it.ID)
+		it.ContainerName, it.LanURL, boolInt(it.Probe), it.Sort, boolInt(it.Hidden),
+		boolInt(it.Maintenance), it.MaintNote, boolInt(it.IsNew), it.ACL, it.Memo, nowStr(), it.ID)
 	return err
 }
 
