@@ -82,6 +82,31 @@ func normalizeGroupProbe(v string) string {
 	return ""
 }
 
+// normalizeChangelogAudience 规整更新日志可见范围：all=所有访客，admin=仅管理员
+func normalizeChangelogAudience(v string) string {
+	if strings.TrimSpace(v) == "admin" {
+		return "admin"
+	}
+	return "all"
+}
+
+// validChangelogFile 只允许读取更新日志目录内的 Markdown 文件名：
+// 不含路径分隔符、不是隐藏文件 / 上级目录、扩展名为 .md、无控制字符。
+func validChangelogFile(name string) bool {
+	if name == "" || filepath.Base(name) != name || strings.HasPrefix(name, ".") {
+		return false
+	}
+	if !strings.EqualFold(filepath.Ext(name), ".md") {
+		return false
+	}
+	for _, r := range name {
+		if r < 32 || r == 127 {
+			return false
+		}
+	}
+	return true
+}
+
 // ---------------------------------------------------------------- 身份（SSO）
 
 // identity 经 SSO 认证后的用户身份，取自反向代理注入的可信头
@@ -176,6 +201,56 @@ func (id identity) isAdmin() bool {
 	return false
 }
 
+// groupAllowed 按勾选的组列表判定当前身份是否命中。
+// 无 SSO 身份头（匿名访客）命中 guest；有身份时按所属组交集判定。
+// 三项显示权限（禁用卡片 / 卡片描述 / 更新日志）统一走这里，前端只消费下发的 perms。
+func groupAllowed(raw string, id identity) bool {
+	allowed := parseACL(raw)
+	if len(allowed) == 0 {
+		return false
+	}
+	if len(id.Groups) == 0 {
+		for _, a := range allowed {
+			if a == guestGroup {
+				return true
+			}
+		}
+		return false
+	}
+	for _, a := range allowed {
+		for _, g := range id.Groups {
+			if a == g {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// visibleAnnouncements 按当前身份筛出命中的公告，顺序与后台配置一致。
+func visibleAnnouncements(id identity) []Announcement {
+	all := listAnnouncements()
+	out := make([]Announcement, 0, len(all))
+	for _, a := range all {
+		if a.Group == guestGroup {
+			if len(id.Groups) == 0 {
+				out = append(out, a)
+			}
+			continue
+		}
+		if len(id.Groups) == 0 {
+			continue
+		}
+		for _, g := range id.Groups {
+			if a.Group == g {
+				out = append(out, a)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // isAdminRequest 管理员判定：以 SSO 用户组为依据（不再以 localhost 为依据，
 // 因为经域名访问时 Host 不再是 localhost）
 func isAdminRequest(r *http.Request) bool { return identify(r).isAdmin() }
@@ -224,21 +299,15 @@ func handleBoard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	id := identify(r)                                             // SSO 身份（匿名时组为空）
-	isAdmin := id.isAdmin()                                       // 管理员：组命中 admin_groups
-	showDisabled := getSetting("show_disabled") == "1"            // 管理员视角
-	showDisabledGuest := getSetting("show_disabled_guest") == "1" // 访客视角
+	id := identify(r)       // SSO 身份（匿名时组为空）
+	isAdmin := id.isAdmin() // 管理员：组命中 admin_groups
+	showDisabled := groupAllowed(getSetting("show_disabled_groups"), id)
+	showDesc := groupAllowed(getSetting("show_desc_groups"), id)
+	showChangelog := groupAllowed(getSetting("changelog_groups"), id)
 	byGroup := map[int64][]Item{}
 	for _, it := range items {
-		if it.Hidden {
-			// 禁用卡显示与否按视角取各自的开关：管理员/访客互不影响
-			show := showDisabledGuest
-			if isAdmin {
-				show = showDisabled
-			}
-			if !show {
-				continue
-			}
+		if it.Hidden && !showDisabled {
+			continue
 		}
 		// 可访问性：管理员看全部；访客只看公开卡 + 授权给自己组的卡
 		if !it.allows(id.Groups, isAdmin) {
@@ -246,6 +315,9 @@ func handleBoard(w http.ResponseWriter, r *http.Request) {
 		}
 		if !isAdmin {
 			it.Memo = "" // 备忘录仅管理员可见，访客看板不返回
+		}
+		if !showDesc {
+			it.Description = "" // 卡片描述按组控制，未命中的组不下发内容
 		}
 		byGroup[it.GroupID] = append(byGroup[it.GroupID], it)
 	}
@@ -273,7 +345,14 @@ func handleBoard(w http.ResponseWriter, r *http.Request) {
 		"docker": getSetting("docker_enabled") == "1" && dockerAvailable(),
 		"admin":  isAdmin,
 	}
+	// 三项显示权限由后端按身份判定后下发，前端不再自行按「管理员/用户/访客」推断
+	resp["perms"] = map[string]bool{
+		"show_disabled": showDisabled,
+		"show_desc":     showDesc,
+		"changelog":     showChangelog,
+	}
 	resp["identity"] = id // 当前登录身份（匿名时 user 为空）
+	resp["announcements"] = visibleAnnouncements(id)
 	writeJSON(w, resp)
 }
 
@@ -572,6 +651,10 @@ func normalizeLanURL(raw string) string {
 //   - 已绑定时补全 scheme（http://ip:port）
 func sanitizeItem(it *Item) {
 	it.MaintNote = strings.TrimSpace(it.MaintNote)
+	it.ChangelogFile = strings.TrimSpace(it.ChangelogFile)
+	if !it.Changelog {
+		it.ChangelogFile = ""
+	}
 	if strings.TrimSpace(it.ContainerName) == "" {
 		it.LanURL = ""
 		return
@@ -605,6 +688,10 @@ func handleItems(w http.ResponseWriter, r *http.Request) {
 			it.IconType = "auto"
 		}
 		sanitizeItem(&it)
+		if it.Changelog && !validChangelogFile(it.ChangelogFile) {
+			writeErr(w, 400, "更新日志文件名不合法：仅需填写数据目录下 .md 文件的文件名")
+			return
+		}
 		items, _ := listItems()
 		for _, x := range items {
 			if x.GroupID == it.GroupID && x.Sort >= it.Sort {
@@ -660,6 +747,10 @@ func handleItemByID(w http.ResponseWriter, r *http.Request) {
 			it.IconType = "auto"
 		}
 		sanitizeItem(&it)
+		if it.Changelog && !validChangelogFile(it.ChangelogFile) {
+			writeErr(w, 400, "更新日志文件名不合法：仅需填写数据目录下 .md 文件的文件名")
+			return
+		}
 		if err := updateItem(it); err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -691,6 +782,59 @@ func handleItemSort(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
+// ---------------------------------------------------------------- 更新日志
+
+// handleItemChangelog 读取卡片配置的 Markdown 更新日志：
+//   - 可见身份由 changelog_groups 按组判定（guest 含匿名访客）
+//   - 卡片禁用 / 未授权给当前身份时按普通首页可见性处理
+//   - 文件名只允许 changelogDir 下的 .md 文件，不接受路径与符号链接
+func handleItemChangelog(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		writeErr(w, 400, "ID 非法")
+		return
+	}
+	idty := identify(r)
+	isAdmin := idty.isAdmin()
+	if !groupAllowed(getSetting("changelog_groups"), idty) {
+		writeErr(w, 403, "当前身份无权查看更新日志")
+		return
+	}
+	it, err := getItem(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if it == nil || (it.Hidden && !groupAllowed(getSetting("show_disabled_groups"), idty)) {
+		writeErr(w, 404, "更新日志不存在")
+		return
+	}
+	if !it.allows(idty.Groups, isAdmin) {
+		writeErr(w, 403, "无权查看该卡片")
+		return
+	}
+	if !it.Changelog || !validChangelogFile(it.ChangelogFile) {
+		writeErr(w, 404, "该卡片未启用更新日志")
+		return
+	}
+	path := filepath.Join(changelogDir, it.ChangelogFile)
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+		writeErr(w, 404, "更新日志文件不存在或过大")
+		return
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		writeErr(w, 500, "读取更新日志失败: "+err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{
+		"name":    it.Name,
+		"file":    it.ChangelogFile,
+		"content": string(content),
+	})
+}
+
 // ---------------------------------------------------------------- 设置
 
 func handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -714,6 +858,21 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 			if _, ok := defaultSettings[k]; ok {
 				clean[k] = v
 			}
+		}
+		// 三项按组权限：统一去空白、去重后用英文逗号落盘；空串表示任何身份都不放行
+		for _, k := range []string{"show_disabled_groups", "show_desc_groups", "changelog_groups"} {
+			if v, ok := clean[k]; ok {
+				clean[k] = strings.Join(parseACL(v), ",")
+			}
+		}
+		if v, ok := clean["announcements"]; ok {
+			var list []Announcement
+			if err := json.Unmarshal([]byte(v), &list); err != nil {
+				writeErr(w, 400, "公告配置格式错误")
+				return
+			}
+			b, _ := json.Marshal(sanitizeAnnouncements(list))
+			clean["announcements"] = string(b)
 		}
 		if err := saveSettings(clean); err != nil {
 			writeErr(w, 500, err.Error())
@@ -872,6 +1031,7 @@ func main() {
 	mux.HandleFunc("/api/groups/sort", requireAdmin(handleGroupSort))
 	mux.HandleFunc("/api/groups/{id}", requireAdmin(handleGroupByID))
 	mux.HandleFunc("/api/items", requireAdmin(handleItems))
+	mux.HandleFunc("GET /api/items/{id}/changelog", handleItemChangelog)
 	mux.HandleFunc("/api/items/sort", requireAdmin(handleItemSort))
 	mux.HandleFunc("/api/items/{id}", requireAdmin(handleItemByID))
 	mux.HandleFunc("/api/settings", requireAdmin(handleSettings))

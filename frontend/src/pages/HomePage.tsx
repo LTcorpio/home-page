@@ -11,6 +11,7 @@ import { api } from '../lib/api'
 import { useServerClock } from '../lib/clock'
 import { DEFAULT_PREFS, readPrefs, splitList, writePrefs, type Prefs } from '../lib/prefs'
 import type {
+  Announcement,
   BoardData,
   BoardGroup,
   Container,
@@ -25,6 +26,7 @@ import { Switch } from '../components/Switch'
 import { Wallpaper } from '../components/Wallpaper'
 import { useToast } from '../components/Toast'
 import { useConfirm } from '../components/PopConfirm'
+import { renderMarkdown } from '../lib/markdown'
 import { BTN, BTN_PRIMARY, cx, INPUT } from '../components/ui'
 
 interface ProbeResult {
@@ -42,6 +44,10 @@ const LAN_MODE = (() => {
   const h = String(location.hostname || '').replace(/^\[|\]$/g, '')
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':')
 })()
+
+// dev 构建下卡片右键/长按菜单始终可用，方便直接预览后台改动；
+// 容器启停、更新日志等接口仍由后端按真实身份校验，不放宽任何服务端权限。
+const DEV_MODE = import.meta.env.DEV
 
 function effURL(it: Item) {
   return LAN_MODE && it.lan_url ? it.lan_url : it.url || ''
@@ -111,7 +117,7 @@ function containerSummary(containers: Record<string, Container>, names: string[]
 }
 
 const FLOAT_BTN =
-  'inline-flex h-8 w-8 items-center justify-center rounded-full border-none bg-card text-dim backdrop-blur-[6px] transition-colors duration-150 hover:bg-card-hover hover:text-ink'
+  'inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.10] bg-white/[0.04] text-dim backdrop-blur-[6px] transition-colors duration-150 hover:bg-white/[0.10] hover:text-ink'
 
 const DOT_CLASS: Record<string, string> = {
   online: 'bg-ok opacity-100 shadow-[0_0_6px_rgba(74,222,128,0.8)]',
@@ -127,7 +133,13 @@ export default function HomePage() {
   const [settings, setSettings] = useState<Record<string, string>>({})
   const [groups, setGroups] = useState<BoardGroup[]>([])
   const [features, setFeatures] = useState({ docker: false, admin: false })
+  const [perms, setPerms] = useState({
+    show_disabled: false,
+    show_desc: true,
+    changelog: true,
+  })
   const [identity, setIdentity] = useState<Identity>(EMPTY_IDENTITY)
+  const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [containers, setContainers] = useState<Record<string, Container>>({})
   const [probes, setProbes] = useState<Record<number, ProbeResult>>({})
   const [probing, setProbing] = useState(false)
@@ -137,6 +149,10 @@ export default function HomePage() {
   const [draft, setDraft] = useState<Prefs>(prefs)
   const [menu, setMenu] = useState<{ x: number; y: number; itemId: number } | null>(null)
   const [memoItem, setMemoItem] = useState<Item | null>(null)
+  const [logItem, setLogItem] = useState<Item | null>(null)
+  const [logContent, setLogContent] = useState('')
+  const [logLoading, setLogLoading] = useState(false)
+  const [logError, setLogError] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const clock = useServerClock()
@@ -162,8 +178,16 @@ export default function HomePage() {
 
   const probeAllowed = (it: Item) => probeAllowedFor(it, prefs, settings, groups)
   const anyProbeAllowed = groups.some((g) => g.items.some(probeAllowed))
+  // 三项显示权限由后端按 SSO 组判定后下发；dev 构建下菜单始终可打开以便预览
+  const changelogAllowed = perms.changelog
   const canShowMenu = (it: Item | undefined) =>
-    !!(features.admin && it && !it.hidden && (it.memo || (it.container_name && features.docker)))
+    !!(
+      it &&
+      !it.hidden &&
+      (DEV_MODE ||
+        (features.admin && (it.memo || (it.container_name && features.docker))) ||
+        (it.changelog && changelogAllowed))
+    )
 
   const reachReason = (id: number) => {
     if (!features.admin) return ''
@@ -243,7 +267,15 @@ export default function HomePage() {
         setSettings(data.settings || {})
         setGroups(data.groups || [])
         setFeatures(data.features || { docker: false, admin: false })
+        setPerms(
+          data.perms || {
+            show_disabled: false,
+            show_desc: true,
+            changelog: true,
+          },
+        )
         setIdentity(data.identity || EMPTY_IDENTITY)
+        setAnnouncements(data.announcements || [])
         setLoading(false)
       } catch (e) {
         if (cancelled) return
@@ -333,20 +365,25 @@ export default function HomePage() {
 
   const savePrefs = () => {
     const sec = Math.max(0, Math.min(86400, Math.round(Number(draft.autoSec) || 0)))
-    const next = { ...draft, autoSec: sec }
+    const speed = Math.max(0.5, Math.min(2, Number(draft.announcementSpeed) || 1))
+    const next = { ...draft, autoSec: sec, announcementSpeed: speed }
     setPrefsOpen(false)
     const parts = [
       next.probeOn ? '已启用探测' : '探测器已关闭',
       sec > 0 ? `自动重探每 ${sec} 秒` : '已关闭自动重探',
       next.onOpen ? '开页即探' : '开页不探',
       next.clockSec ? '时间显示秒' : '时间隐藏秒',
+      next.showAnnouncements ? `显示公告·滚动 ${speed} 倍` : '隐藏公告',
     ]
     applyPrefs(next, `已保存：${parts.join('，')}`)
   }
 
   const resetPrefs = () => {
     setPrefsOpen(false)
-    applyPrefs(DEFAULT_PREFS, '已恢复默认：关闭探测器、关闭自动重探、打开页面不立即探测、时间不显示秒')
+    applyPrefs(
+      DEFAULT_PREFS,
+      '已恢复默认：关闭探测器、关闭自动重探、打开页面不立即探测、时间不显示秒、显示公告、公告滚动 1 倍',
+    )
   }
 
   /* ------------------------------------------------ 右键菜单 */
@@ -415,6 +452,32 @@ export default function HomePage() {
     }
   }
 
+  /* ------------------------------------------------ 更新日志 */
+  const openChangelog = async (item: Item) => {
+    setLogItem(item)
+    setLogContent('')
+    setLogError('')
+    setLogLoading(true)
+    try {
+      const data = await api<{ content: string }>(`/api/items/${item.id}/changelog`)
+      setLogContent(data.content || '')
+    } catch (e) {
+      setLogError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setLogLoading(false)
+    }
+  }
+
+  // 弹窗打开时按 Esc 关闭
+  useEffect(() => {
+    if (!logItem) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLogItem(null)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [logItem])
+
   /* ------------------------------------------------ 渲染辅助 */
   const statusFor = (it: Item) => {
     const addr = effURL(it)
@@ -455,25 +518,27 @@ export default function HomePage() {
   const menuPresent = menuNames.map((n) => containers[n]).filter(Boolean)
   const menuRunning = menuPresent.filter((c) => c.state === 'running').length
   const menuDocker = !!(menuNames.length && features.docker)
-  const menuActions: Array<{ act: IconName | 'memo' | 'open'; label: string; danger?: boolean }> = []
+  const menuActions: Array<{
+    act: IconName | 'memo' | 'changelog' | 'open'
+    label: string
+    danger?: boolean
+  }> = []
   if (menuDocker && menuRunning < menuNames.length)
     menuActions.push({ act: 'start', label: '启动容器' })
   if (menuDocker && menuRunning > 0) {
     menuActions.push({ act: 'stop', label: '停止容器', danger: true })
     menuActions.push({ act: 'restart', label: '重启容器' })
   }
-  if (menuItem?.memo) menuActions.push({ act: 'memo', label: '查看备注' })
+  if (menuItem?.changelog && (changelogAllowed || DEV_MODE))
+    menuActions.push({ act: 'changelog', label: '更新日志' })
+  if (menuItem?.memo && (features.admin || DEV_MODE))
+    menuActions.push({ act: 'memo', label: '查看备注' })
   menuActions.push({ act: 'open', label: '打开链接' })
 
   const { hh, mm, ss, dateStr, weekday } = clock.time
 
-  // 描述文本按访问身份分别控制：管理员 / 已登录用户 / 游客（未登录）
-  const viewerRole = features.admin
-    ? 'admin'
-    : identity.user || identity.name || identity.email
-      ? 'user'
-      : 'guest'
-  const showDesc = (settings[`show_desc_${viewerRole}`] ?? '1') === '1'
+  // 卡片描述按 SSO 组控制（后端已按身份裁剪描述内容并下发 perms）
+  const showDesc = perms.show_desc
 
   const portal = (settings.auth_portal || '').trim()
   const chipLabel = identity.name || identity.user || ''
@@ -481,12 +546,12 @@ export default function HomePage() {
   const chipTitle = chipLabel
     ? `已登录：${identity.user || chipLabel}（组：${chipGroups.length ? chipGroups.join('、') : '无'}）${portal ? '；点击前往认证中心登录 / 切换账号' : ''}`
     : portal
-      ? '未登录（匿名访客）：点击前往认证中心登录，当前仅显示公开卡片'
-      : '未携带 SSO 身份（匿名访客），仅显示公开卡片'
+      ? '未登录（匿名访客）：点击前往认证中心登录，当前仅显示公开及 guest 授权卡片'
+      : '未携带 SSO 身份（匿名访客），仅显示公开及 guest 授权卡片'
   const chipClass = cx(
-    'inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-[5px] text-xs text-dim backdrop-blur-[6px] transition-colors duration-150',
+    'inline-flex items-center gap-1.5 rounded-full border border-white/[0.10] bg-white/[0.04] px-3 py-[5px] text-xs text-dim backdrop-blur-[6px] transition-colors duration-150',
     chipLabel ? '' : 'text-faint',
-    portal ? 'cursor-pointer hover:bg-card-hover hover:text-ink' : 'cursor-default',
+    portal ? 'cursor-pointer hover:bg-white/[0.10] hover:text-ink' : 'cursor-default',
   )
   const chipBody = (
     <>
@@ -496,6 +561,14 @@ export default function HomePage() {
   )
 
   const visible = groups.filter((g) => g.items.length > 0)
+  const hasAnnouncementBar = !loading && prefs.showAnnouncements && announcements.length > 0
+  // 跑马灯时长按文案长度估算，让不同条数下的滚动速度大致一致；倍速越大时长越短
+  const marqueeDuration = useMemo(() => {
+    const chars = announcements.reduce((sum, a) => sum + a.content.length, 0)
+    const width = chars * 13 + announcements.length * 64 + 240
+    const seconds = Math.min(120, Math.max(20, width / 55))
+    return `${(seconds / prefs.announcementSpeed).toFixed(1)}s`
+  }, [announcements, prefs.announcementSpeed])
 
   return (
     <>
@@ -505,9 +578,46 @@ export default function HomePage() {
         mask={Number(settings.background_mask) || 0}
       />
 
-      {/* 右上角浮条：登录身份 + 手动探测 + 管理入口 + 页面偏好 */}
-      <div className="fixed right-4 top-3.5 z-30 flex items-center gap-2.5">
-        {portal ? (
+      {/* 顶部融合栏：左侧公告跑马灯 + 右侧身份 / 探测 / 管理 / 偏好 */}
+      <div
+        className={`fixed inset-x-0 top-0 z-30 ${
+          hasAnnouncementBar
+            ? 'border-b border-white/[0.10] bg-card/80 backdrop-blur-xl'
+            : 'pointer-events-none'
+        }`}
+      >
+        <div
+          className="mx-auto flex min-h-[48px] max-w-[1200px] items-center gap-4 px-4 py-2 max-[860px]:gap-2.5 max-[860px]:px-2.5"
+          style={{ maxWidth: `${Number(settings.max_width) || 1200}px` }}
+        >
+          {hasAnnouncementBar && (
+            <div className="flex min-w-0 flex-1 items-center gap-2.5" aria-label="公告">
+              <span className="flex flex-none items-center gap-1.5 rounded-md bg-[#8c0f30]/20 px-2 py-1 text-[11px] font-bold text-[#d75173]">
+                <Icon name="announce" size={13} />
+                <span className="max-[500px]:hidden">公告</span>
+              </span>
+              <div className="announce-marquee relative min-w-0 flex-1 overflow-hidden">
+                <div className="announce-track flex w-max" style={{ animationDuration: marqueeDuration }}>
+                  {[0, 1].map((copy) => (
+                    <div
+                      key={copy}
+                      className="announce-seg flex flex-none items-center"
+                      aria-hidden={copy === 1 ? true : undefined}
+                    >
+                      {announcements.map((a, i) => (
+                        <span key={`${copy}-${i}`} className="announce-item whitespace-nowrap text-[13px]">
+                          {a.content}
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="pointer-events-auto ml-auto flex flex-none items-center gap-2.5">
+            {portal ? (
           <a className={chipClass} href={portal} title={chipTitle} aria-label="前往认证中心">
             {chipBody}
           </a>
@@ -632,6 +742,41 @@ export default function HomePage() {
                 </div>
               </div>
 
+              <div className="mt-[14px] border-t border-white/[0.08] pt-3 text-[11px] font-bold tracking-[0.6px] text-dim">
+                公告显示
+              </div>
+              <div
+                className="mt-3 flex items-center gap-2.5"
+                title="是否在主页显示公告栏。关闭后公告不再显示，此设置保存在本机浏览器，仅对当前设备生效"
+              >
+                <span className="w-[104px] flex-none text-xs text-dim">显示公告</span>
+                <div className="flex flex-1 items-center justify-end">
+                  <Switch
+                    checked={draft.showAnnouncements}
+                    onChange={(v) => setDraft({ ...draft, showAnnouncements: v })}
+                  />
+                </div>
+              </div>
+
+              <div
+                className="mt-3 flex items-center gap-2.5"
+                title="公告从右向左滚动的速度倍率。1 为标准速度，范围 0.5～2 倍；此设置保存在本机浏览器，仅对当前设备生效"
+              >
+                <span className="w-[104px] flex-none text-xs text-dim">滚动倍速</span>
+                <div className="flex min-w-0 flex-1 items-center justify-end gap-[7px]">
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={2}
+                    step={0.1}
+                    value={draft.announcementSpeed}
+                    onChange={(e) => setDraft({ ...draft, announcementSpeed: Number(e.target.value) })}
+                    className={`${INPUT} min-w-0 flex-1 px-[9px] py-1.5`}
+                  />
+                  <span className="flex-none text-xs text-faint">倍</span>
+                </div>
+              </div>
+
               <div className="mt-[14px] flex items-center gap-2">
                 <button type="button" className={BTN} onClick={resetPrefs}>
                   恢复默认
@@ -643,12 +788,14 @@ export default function HomePage() {
               </div>
             </div>
           )}
+          </div>
+          </div>
         </div>
       </div>
 
       <div className="no-scrollbar fixed inset-0 z-10 overflow-x-hidden overflow-y-auto overscroll-none">
         <div
-          className="mx-auto max-w-[1200px] px-3 pt-[46px] pb-[90px] max-[860px]:px-2.5 max-[860px]:pt-[68px] max-[860px]:pb-[60px]"
+          className="mx-auto max-w-[1200px] px-3 pb-[90px] pt-[60px] max-[860px]:px-2.5 max-[860px]:pb-[60px] max-[860px]:pt-[64px]"
           style={{ maxWidth: `${Number(settings.max_width) || 1200}px` }}
         >
           <div className="mx-auto mb-1.5 text-center">
@@ -722,7 +869,7 @@ export default function HomePage() {
         </div>
       </div>
 
-      {/* 卡片右键菜单：容器启停 + 备注（管理员） */}
+      {/* 卡片右键菜单：容器启停 + 更新日志 + 备注（管理员） */}
       {menu && menuItem && (
         <div
           ref={menuRef}
@@ -745,6 +892,10 @@ export default function HomePage() {
                 setMenu(null)
                 if (a.act === 'memo') {
                   setMemoItem(menuItem)
+                  return
+                }
+                if (a.act === 'changelog') {
+                  void openChangelog(menuItem)
                   return
                 }
                 if (a.act === 'open') {
@@ -785,6 +936,40 @@ export default function HomePage() {
             </div>
             <div className="whitespace-pre-wrap break-words px-[18px] py-4 text-[13px] leading-[1.7] text-ink">
               {memoItem.memo || ''}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 更新日志弹窗：Markdown 由本地渲染器转成 HTML，内容已转义 */}
+      {logItem && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4 sm:p-6"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLogItem(null)
+          }}
+        >
+          <div className="selectable flex max-h-[80vh] w-[min(720px,100%)] flex-col rounded-2xl border border-white/10 bg-[#222329] shadow-[0_24px_70px_rgba(0,0,0,0.55)]">
+            <div className="flex items-center justify-between border-b border-white/10 px-[18px] py-3.5 text-sm font-bold text-ink">
+              <span>{logItem.name} · 更新日志</span>
+              <button
+                type="button"
+                className="inline-flex rounded-lg border-none bg-transparent p-1 text-dim hover:bg-white/10 hover:text-white"
+                title="关闭"
+                aria-label="关闭更新日志"
+                onClick={() => setLogItem(null)}
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto px-[18px] py-4">
+              {logLoading ? (
+                <div className="text-[13px] text-dim">加载中…</div>
+              ) : logError ? (
+                <div className="text-[13px] text-bad">加载失败：{logError}</div>
+              ) : (
+                <div className="md-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(logContent) }} />
+              )}
             </div>
           </div>
         </div>

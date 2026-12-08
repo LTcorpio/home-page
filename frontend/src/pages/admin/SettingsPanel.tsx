@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { put } from '../../lib/api'
-import type { IconUploadResponse } from '../../lib/types'
+import type { Announcement, IconUploadResponse } from '../../lib/types'
 import { useToast } from '../../components/Toast'
 import { BusyLayer } from '../../components/Spinner'
 import { cx } from '../../components/ui'
 import {
   BTN,
+  BTN_MINI_BASE,
+  BTN_MINI_DANGER,
   BTN_PRIMARY,
   FIELD,
   INPUT,
@@ -27,17 +29,42 @@ interface Form {
   maxWidth: string
   probe: boolean
   docker: boolean
-  showDisabled: boolean
-  showDisabledGuest: boolean
-  descAdmin: boolean
-  descUser: boolean
-  descGuest: boolean
+  showDisabledGroups: string[]
+  showDescGroups: string[]
+  changelogGroups: string[]
+  announcements: Announcement[]
   adminGroups: string
   knownGroups: string
   authPortal: string
 }
 
+// guest 同时代表匿名访客（无 SSO 身份头的请求）。
+const GUEST_GROUP = 'guest'
+const splitGroups = (raw: string) =>
+  String(raw || '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
+
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+const parseAnnouncements = (raw: string): Announcement[] => {
+  try {
+    const parsed: unknown = JSON.parse(raw || '[]')
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .map((x) => {
+        const item = x as Partial<Announcement>
+        return {
+          group: String(item.group ?? '').trim(),
+          content: String(item.content ?? '').trim(),
+        }
+      })
+      .filter((a) => a.group && a.content)
+  } catch {
+    return []
+  }
+}
 
 function toForm(s: Record<string, string>): Form {
   return {
@@ -48,11 +75,10 @@ function toForm(s: Record<string, string>): Form {
     maxWidth: s.max_width || '1200',
     probe: s.probe_enabled === '1',
     docker: s.docker_enabled !== '0',
-    showDisabled: s.show_disabled === '1',
-    showDisabledGuest: s.show_disabled_guest === '1',
-    descAdmin: s.show_desc_admin !== '0',
-    descUser: s.show_desc_user !== '0',
-    descGuest: s.show_desc_guest !== '0',
+    showDisabledGroups: splitGroups(s.show_disabled_groups),
+    showDescGroups: splitGroups(s.show_desc_groups),
+    changelogGroups: splitGroups(s.changelog_groups),
+    announcements: parseAnnouncements(s.announcements),
     adminGroups: s.admin_groups || 'admins',
     knownGroups: s.known_groups || '',
     authPortal: s.auth_portal || '',
@@ -142,12 +168,78 @@ function ToggleRow({
   )
 }
 
+function GroupPicker({
+  label,
+  values,
+  options,
+  onChange,
+}: {
+  label: string
+  values: string[]
+  options: string[]
+  onChange: (v: string[]) => void
+}) {
+  const toggle = (g: string) =>
+    onChange(values.includes(g) ? values.filter((x) => x !== g) : [...values, g])
+  return (
+    <div className={FIELD}>
+      <div className="flex items-center justify-between gap-2">
+        <label className={LABEL}>{label}</label>
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            className="border-none bg-transparent p-0 text-[11px] text-[#8c0f30] hover:underline"
+            onClick={() => onChange([...options])}
+          >
+            全选
+          </button>
+          <button
+            type="button"
+            className="border-none bg-transparent p-0 text-[11px] text-[#9a8d91] hover:underline"
+            onClick={() => onChange([])}
+          >
+            清空
+          </button>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {options.map((g) => {
+          const on = values.includes(g)
+          return (
+            <button
+              key={g}
+              type="button"
+              aria-pressed={on}
+              onClick={() => toggle(g)}
+              className={cx(
+                'rounded-lg border px-2.5 py-1 text-xs transition-colors duration-150',
+                on
+                  ? 'border-[#8c0f30]/30 bg-[#f9e9ee] font-medium text-[#8c0f30]'
+                  : 'border-[#ddd3d7] bg-white text-[#8b7f83] hover:bg-[#faf7f8]',
+              )}
+            >
+              {on ? '✓ ' : ''}
+              {g}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 export default function SettingsPanel({ settings, onChanged }: Props) {
   const { toast } = useToast()
   const [form, setForm] = useState<Form>(() => toForm(settings))
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+
+  // 候选项 = 管理员组 + 候选用户组 + guest（匿名访客），合并去重
+  const groupOptions = useMemo(
+    () => Array.from(new Set([...splitGroups(form.adminGroups), ...splitGroups(form.knownGroups), GUEST_GROUP])),
+    [form.adminGroups, form.knownGroups],
+  )
 
   useEffect(() => setForm(toForm(settings)), [settings])
 
@@ -169,6 +261,10 @@ export default function SettingsPanel({ settings, onChanged }: Props) {
   }
 
   const save = async () => {
+    const persistGroups = (groups: string[]) =>
+      Array.from(new Set(groups))
+        .filter((g) => groupOptions.includes(g))
+        .join(',')
     setSaving(true)
     try {
       await put('/api/settings', {
@@ -179,11 +275,15 @@ export default function SettingsPanel({ settings, onChanged }: Props) {
         max_width: form.maxWidth,
         probe_enabled: form.probe ? '1' : '0',
         docker_enabled: form.docker ? '1' : '0',
-        show_disabled: form.showDisabled ? '1' : '0',
-        show_disabled_guest: form.showDisabledGuest ? '1' : '0',
-        show_desc_admin: form.descAdmin ? '1' : '0',
-        show_desc_user: form.descUser ? '1' : '0',
-        show_desc_guest: form.descGuest ? '1' : '0',
+        // 已不在候选列表里的组不再保留勾选，避免配置漂移
+        show_disabled_groups: persistGroups(form.showDisabledGroups),
+        show_desc_groups: persistGroups(form.showDescGroups),
+        changelog_groups: persistGroups(form.changelogGroups),
+        announcements: JSON.stringify(
+          form.announcements
+            .map((a) => ({ group: a.group.trim(), content: a.content.trim() }))
+            .filter((a) => a.group && a.content && groupOptions.includes(a.group)),
+        ),
         admin_groups: form.adminGroups.trim() || 'admins',
         known_groups: form.knownGroups.trim(),
         auth_portal: form.authPortal.trim(),
@@ -196,6 +296,27 @@ export default function SettingsPanel({ settings, onChanged }: Props) {
       setSaving(false)
     }
   }
+
+  const updateAnnouncement = (index: number, patch: Partial<Announcement>) =>
+    setForm((f) => ({
+      ...f,
+      announcements: f.announcements.map((a, i) => (i === index ? { ...a, ...patch } : a)),
+    }))
+
+  const moveAnnouncement = (index: number, delta: number) =>
+    setForm((f) => {
+      const target = index + delta
+      if (target < 0 || target >= f.announcements.length) return f
+      const next = [...f.announcements]
+      ;[next[index], next[target]] = [next[target], next[index]]
+      return { ...f, announcements: next }
+    })
+
+  const removeAnnouncement = (index: number) =>
+    setForm((f) => ({
+      ...f,
+      announcements: f.announcements.filter((_, i) => i !== index),
+    }))
 
   return (
     <div className="relative">
@@ -298,38 +419,29 @@ export default function SettingsPanel({ settings, onChanged }: Props) {
             checked={form.docker}
             onChange={(v) => setForm({ ...form, docker: v })}
           />
-          <ToggleRow
-            label="管理员首页显示禁用卡片"
-            checked={form.showDisabled}
-            onChange={(v) => setForm({ ...form, showDisabled: v })}
-          />
-          <ToggleRow
-            label="访客首页显示禁用卡片"
-            checked={form.showDisabledGuest}
-            onChange={(v) => setForm({ ...form, showDisabledGuest: v })}
-          />
         </div>
       </div>
 
       <div className={PANEL}>
-        <h3 className={PANEL_TITLE}>卡片描述</h3>
-        <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(220px,1fr))]">
-          <ToggleRow
-            label="管理员显示描述"
-            checked={form.descAdmin}
-            onChange={(v) => setForm({ ...form, descAdmin: v })}
-          />
-          <ToggleRow
-            label="用户显示描述"
-            checked={form.descUser}
-            onChange={(v) => setForm({ ...form, descUser: v })}
-          />
-          <ToggleRow
-            label="游客显示描述"
-            checked={form.descGuest}
-            onChange={(v) => setForm({ ...form, descGuest: v })}
-          />
-        </div>
+        <h3 className={PANEL_TITLE}>按用户组显示</h3>
+        <GroupPicker
+          label="禁用卡片"
+          values={form.showDisabledGroups}
+          options={groupOptions}
+          onChange={(v) => setForm({ ...form, showDisabledGroups: v })}
+        />
+        <GroupPicker
+          label="卡片描述"
+          values={form.showDescGroups}
+          options={groupOptions}
+          onChange={(v) => setForm({ ...form, showDescGroups: v })}
+        />
+        <GroupPicker
+          label="更新日志"
+          values={form.changelogGroups}
+          options={groupOptions}
+          onChange={(v) => setForm({ ...form, changelogGroups: v })}
+        />
       </div>
 
       <div className={PANEL}>
@@ -366,6 +478,77 @@ export default function SettingsPanel({ settings, onChanged }: Props) {
               placeholder="https://sso.example.com/"
               className={INPUT}
             />
+          </div>
+        </div>
+      </div>
+
+      <div className={PANEL}>
+        <h3 className={PANEL_TITLE}>公告</h3>
+        <div className="grid gap-2.5">
+          {form.announcements.map((a, i) => (
+            <div key={i} className="rounded-[10px] border border-[#e7dfe2] bg-[#faf7f8] p-2.5">
+              <div className="mb-2 flex items-center gap-2">
+                <select
+                  value={a.group}
+                  onChange={(e) => updateAnnouncement(i, { group: e.target.value })}
+                  className={cx(INPUT, 'w-[150px] flex-none py-1.5')}
+                >
+                  {groupOptions.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex-1" />
+                <button
+                  type="button"
+                  className={cx(BTN_MINI_BASE, i === 0 && 'opacity-40')}
+                  disabled={i === 0}
+                  onClick={() => moveAnnouncement(i, -1)}
+                >
+                  上移
+                </button>
+                <button
+                  type="button"
+                  className={cx(BTN_MINI_BASE, i === form.announcements.length - 1 && 'opacity-40')}
+                  disabled={i === form.announcements.length - 1}
+                  onClick={() => moveAnnouncement(i, 1)}
+                >
+                  下移
+                </button>
+                <button
+                  type="button"
+                  className={cx(BTN_MINI_BASE, BTN_MINI_DANGER)}
+                  onClick={() => removeAnnouncement(i)}
+                >
+                  删除
+                </button>
+              </div>
+              <textarea
+                value={a.content}
+                onChange={(e) => updateAnnouncement(i, { content: e.target.value })}
+                placeholder="公告内容"
+                rows={2}
+                className={cx(INPUT, 'min-h-[64px] w-full resize-y')}
+              />
+            </div>
+          ))}
+          <div>
+            <button
+              type="button"
+              className={BTN}
+              onClick={() =>
+                setForm((f) => ({
+                  ...f,
+                  announcements: [
+                    ...f.announcements,
+                    { group: groupOptions[0] || GUEST_GROUP, content: '' },
+                  ],
+                }))
+              }
+            >
+              添加公告
+            </button>
           </div>
         </div>
       </div>

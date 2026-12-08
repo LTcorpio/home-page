@@ -26,6 +26,8 @@ export type IconName =
   | 'home'
   | 'probe'
   | 'wrench'
+  | 'changelog'
+  | 'announce'
 
 interface IconDef {
   sw: number
@@ -227,6 +229,27 @@ const ICONS: Record<IconName, IconDef> = {
     sw: 2,
     node: (
       <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+    ),
+  },
+  changelog: {
+    sw: 2,
+    node: (
+      <>
+        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+        <path d="M3 3v5h5" />
+        <path d="M12 7v5l3.5 2" />
+      </>
+    ),
+  },
+  // Lucide megaphone（ISC 许可）：公告栏标识，替换原先的「公」字
+  announce: {
+    sw: 2,
+    node: (
+      <>
+        <path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" />
+        <path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14" />
+        <path d="M8 6v8" />
+      </>
     ),
   },
 }

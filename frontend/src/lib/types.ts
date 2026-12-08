@@ -21,6 +21,8 @@ export interface Item {
   maintenance: boolean
   maintenance_note: string
   is_new: boolean
+  changelog: boolean
+  changelog_file: string
   acl: string
   memo?: string
   created_at: string
@@ -39,11 +41,24 @@ export interface Identity {
   groups: string[]
 }
 
+export interface Announcement {
+  group: string
+  content: string
+}
+
 export interface BoardData {
   settings: Record<string, string>
   groups: BoardGroup[]
   features: { docker: boolean; admin: boolean }
+  // 三项显示权限由后端按当前身份判定后下发，前端只消费结果
+  perms: {
+    show_disabled: boolean
+    show_desc: boolean
+    changelog: boolean
+  }
   identity: Identity
+  // 后端已按当前身份过滤并按配置顺序下发的公告
+  announcements: Announcement[]
   now_ms: number // 服务端当前时刻（epoch 毫秒）
   tz_offset_sec: number // 服务端时区偏移（秒）
 }

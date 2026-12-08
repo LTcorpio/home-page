@@ -63,6 +63,8 @@ export default function ItemEditor({
   const [maintenance, setMaintenance] = useState(item?.maintenance ?? false)
   const [maintNote, setMaintNote] = useState(item?.maintenance_note ?? '')
   const [isNew, setIsNew] = useState(item?.is_new ?? false)
+  const [changelog, setChangelog] = useState(item?.changelog ?? false)
+  const [changelogFile, setChangelogFile] = useState(item?.changelog_file ?? '')
   const [pendingIcon, setPendingIcon] = useState('')
   const [uploadCleared, setUploadCleared] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -154,6 +156,8 @@ export default function ItemEditor({
       maintenance,
       maintenance_note: maintNote.trim(),
       is_new: isNew,
+      changelog,
+      changelog_file: changelog ? changelogFile.trim() : '',
       acl: acl.trim(),
       memo: item?.memo ?? '',
       sort: item ? item.sort : 999,
@@ -398,8 +402,8 @@ export default function ItemEditor({
             ))}
           </datalist>
           <div className={SUB}>
-            填写后仅该组成员能看到此卡；管理员始终可见。组名来自 SSO 网关（可在「站点设置 →
-            权限」维护候选组）。
+            填写后仅该组成员能看到此卡；guest 同时匹配未登录访客；管理员始终可见。组名来自 SSO
+            网关（可在「站点设置 → 权限」维护候选组）。
           </div>
         </div>
       </div>
@@ -442,6 +446,34 @@ export default function ItemEditor({
             title="开启后卡片整卡红描边 + 左上角「新」角标，由管理员手动关闭"
           />
           <span className={SUB}>用于标注最近上线的服务；需管理员手动关闭，不会自动过期。</span>
+        </div>
+      </div>
+
+      <div className={SECTION}>
+        <h4 className={SECTION_TITLE}>更新日志</h4>
+        <div className="flex items-center gap-2.5">
+          <span className="w-[104px] flex-none text-xs text-[#5f5458]">启用查看</span>
+          <Switch
+            checked={changelog}
+            onChange={(v) => setChangelog(v)}
+            light
+            title="开启后卡片右键菜单出现「更新日志」，点击弹窗展示对应 Markdown 文件"
+          />
+          <span className={SUB}>可见范围由「站点设置 → 更新日志」统一控制。</span>
+        </div>
+        <div className={cx(FIELD, 'mt-3')}>
+          <label className={LABEL}>日志文件名</label>
+          <input
+            type="text"
+            value={changelogFile}
+            onChange={(e) => setChangelogFile(e.target.value)}
+            disabled={!changelog}
+            placeholder="例如 transit-memo.md"
+            className={cx(INPUT, 'disabled:cursor-not-allowed disabled:opacity-55')}
+          />
+          <div className={SUB}>
+            只填文件名（.md），文件放在数据目录的 changelogs/ 下；支持域名与局域网直连两种访问方式。
+          </div>
         </div>
       </div>
 

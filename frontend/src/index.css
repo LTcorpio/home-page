@@ -136,6 +136,142 @@
   -webkit-user-select: text;
 }
 
+/* 更新日志弹窗内的 Markdown 排版：颜色跟随主题令牌，不依赖外部样式库 */
+.md-body {
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--color-dim);
+  overflow-wrap: anywhere;
+}
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  color: var(--color-ink);
+  font-weight: 700;
+  line-height: 1.4;
+  margin: 18px 0 8px;
+}
+.md-body h1:first-child,
+.md-body h2:first-child {
+  margin-top: 0;
+}
+.md-body h1 {
+  font-size: 19px;
+}
+.md-body h2 {
+  font-size: 16px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  font-size: 14px;
+}
+.md-body p {
+  margin: 6px 0;
+}
+.md-body ul,
+.md-body ol {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+}
+.md-body ul {
+  list-style: disc;
+}
+.md-body ol {
+  list-style: decimal;
+}
+.md-body li {
+  margin: 3px 0;
+}
+.md-body li::marker {
+  color: var(--color-faint);
+}
+/* 更新日志分类徽标：一眼看出条目属于新增 / 优化 / 修复 / 移除 / 调整 */
+.md-body .md-tag {
+  display: inline-block;
+  margin-right: 7px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+.md-body .md-tag--add {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.15);
+  border-color: rgba(34, 197, 94, 0.32);
+}
+.md-body .md-tag--improve {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.15);
+  border-color: rgba(59, 130, 246, 0.32);
+}
+.md-body .md-tag--fix {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.32);
+}
+.md-body .md-tag--remove {
+  color: #d1d5db;
+  background: rgba(156, 163, 175, 0.15);
+  border-color: rgba(156, 163, 175, 0.32);
+}
+.md-body .md-tag--change {
+  color: #d8b4fe;
+  background: rgba(168, 85, 247, 0.15);
+  border-color: rgba(168, 85, 247, 0.32);
+}
+.md-body strong {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.md-body a {
+  color: #93c5fd;
+  text-decoration: underline;
+}
+.md-body a:hover {
+  color: #bfdbfe;
+}
+.md-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--color-ink);
+}
+.md-body pre {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  overflow-x: auto;
+  background: rgba(255, 255, 255, 0.07);
+}
+.md-body pre code {
+  padding: 0;
+  background: transparent;
+}
+.md-body blockquote {
+  margin: 8px 0;
+  padding-left: 10px;
+  border-left: 2px solid rgba(255, 255, 255, 0.25);
+  color: var(--color-faint);
+}
+.md-body hr {
+  margin: 16px 0;
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
 /* 时钟秒数冒号：大字号下冒号字形偏下，独立 span 上移微调（macOS 菜单栏时钟效果） */
 .clock-colon {
   position: relative;
@@ -164,6 +300,38 @@
 }
 .spin {
   animation: spin-rot 0.7s linear infinite;
+}
+
+/* 公告跑马灯：两段相同内容首尾相接，无缝从右向左循环；两端渐隐、悬停暂停 */
+@keyframes announce-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+.announce-marquee {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 7%, #000 93%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 7%, #000 93%, transparent 100%);
+}
+.announce-track {
+  animation: announce-marquee 40s linear infinite;
+  will-change: transform;
+}
+.announce-track:hover {
+  animation-play-state: paused;
+}
+.announce-item {
+  padding-right: 64px;
+}
+.announce-seg .announce-item:last-child {
+  padding-right: 240px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .announce-track {
+    animation: none;
+  }
 }
 
 /* 加载遮罩：延迟 120ms 再浮现，避免本地快速请求时遮罩闪烁 */

@@ -6,6 +6,8 @@ export interface Prefs {
   autoSec: number
   onOpen: boolean
   clockSec: boolean
+  showAnnouncements: boolean
+  announcementSpeed: number
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -13,6 +15,8 @@ export const DEFAULT_PREFS: Prefs = {
   autoSec: 0,
   onOpen: false,
   clockSec: false,
+  showAnnouncements: true,
+  announcementSpeed: 1,
 }
 
 const KEYS = {
@@ -20,6 +24,8 @@ const KEYS = {
   autoSec: 'hp:autoSec',
   onOpen: 'hp:onOpen',
   clockSec: 'hp:clockSec',
+  showAnnouncements: 'hp:showAnnouncements',
+  announcementSpeed: 'hp:announcementSpeed',
 }
 
 export function readPrefs(): Prefs {
@@ -33,6 +39,10 @@ export function readPrefs(): Prefs {
     if (on !== null) out.onOpen = on === '1'
     const cs = localStorage.getItem(KEYS.clockSec)
     if (cs !== null) out.clockSec = cs === '1'
+    const sa = localStorage.getItem(KEYS.showAnnouncements)
+    if (sa !== null) out.showAnnouncements = sa === '1'
+    const spd = parseFloat(localStorage.getItem(KEYS.announcementSpeed) ?? '')
+    if (!Number.isNaN(spd)) out.announcementSpeed = Math.max(0.5, Math.min(2, spd))
   } catch {
     // localStorage 不可用（隐私模式等）时使用默认值
   }
@@ -45,6 +55,8 @@ export function writePrefs(p: Prefs) {
     localStorage.setItem(KEYS.autoSec, String(p.autoSec))
     localStorage.setItem(KEYS.onOpen, p.onOpen ? '1' : '0')
     localStorage.setItem(KEYS.clockSec, p.clockSec ? '1' : '0')
+    localStorage.setItem(KEYS.showAnnouncements, p.showAnnouncements ? '1' : '0')
+    localStorage.setItem(KEYS.announcementSpeed, String(p.announcementSpeed))
   } catch {
     // 忽略存储失败，本次会话内仍生效
   }

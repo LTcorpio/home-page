@@ -2,10 +2,12 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -16,11 +18,16 @@ import (
 //
 //	/data/home-page.db  SQLite 主库
 //	/data/icons/        上传或抓取的图标文件
+//	/data/changelogs/   各服务的 Markdown 更新日志（文件名由卡片配置指定）
 var (
-	dataDir = envOr("DATA_DIR", "/data")
-	dbPath  = filepath.Join(dataDir, "home-page.db")
-	iconDir = filepath.Join(dataDir, "icons")
+	dataDir      = envOr("DATA_DIR", "/data")
+	dbPath       = filepath.Join(dataDir, "home-page.db")
+	iconDir      = filepath.Join(dataDir, "icons")
+	changelogDir = filepath.Join(dataDir, "changelogs")
 )
+
+// guestGroup 是默认候选组里的 guest；无 SSO 身份头的匿名访客也按它命中。
+const guestGroup = "guest"
 
 // seedHost 首次初始化时写入示例卡片使用的宿主机地址（默认回环，可在后台修改）
 var seedHost = envOr("SEED_HOST", "127.0.0.1")
@@ -37,6 +44,12 @@ type Group struct {
 	//   "on"  开启（参与探测）
 	//   "off" 关闭（该分组整体不参与探测）
 	Probe string `json:"probe"`
+}
+
+// Announcement 一条按用户组配置的公告；顺序由数组下标决定
+type Announcement struct {
+	Group   string `json:"group"`
+	Content string `json:"content"`
 }
 
 // Item 一张导航卡片
@@ -56,6 +69,8 @@ type Item struct {
 	Maintenance   bool   `json:"maintenance"`      // 维护模式：照常出现在首页，但点击卡片不跳转，改为提示维护说明
 	MaintNote     string `json:"maintenance_note"` // 维护说明：维护模式下点击卡片/图标时展示给访客
 	IsNew         bool   `json:"is_new"`           // 上新标记：管理员手动开关，首页整卡红描边 + 左上角「新」角标
+	Changelog     bool   `json:"changelog"`        // 是否在卡片右键菜单展示「更新日志」
+	ChangelogFile string `json:"changelog_file"`   // 日志文件名（相对 changelogDir，仅文件名，不含路径）
 	ACL           string `json:"acl"`              // 预留：允许访问的用户组，逗号分隔，留空=公开
 	Memo          string `json:"memo,omitempty"`   // 管理员备忘录（凭证等，仅在 /admin 返回）
 	CreatedAt     string `json:"created_at"`
@@ -78,6 +93,9 @@ func initStore() {
 	if err := os.MkdirAll(iconDir, 0o755); err != nil {
 		log.Fatalf("创建图标目录失败: %v", err)
 	}
+	if err := os.MkdirAll(changelogDir, 0o755); err != nil {
+		log.Fatalf("创建更新日志目录失败: %v", err)
+	}
 	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", dbPath)
 	var err error
 	db, err = sql.Open("sqlite", dsn)
@@ -90,6 +108,7 @@ func initStore() {
 	}
 	migrate()
 	seed()
+	migrateVisibilityGroups()
 }
 
 func migrate() {
@@ -116,6 +135,8 @@ func migrate() {
 			maintenance    INTEGER NOT NULL DEFAULT 0,
 			maintenance_note TEXT NOT NULL DEFAULT '',
 			is_new         INTEGER NOT NULL DEFAULT 0,
+			changelog      INTEGER NOT NULL DEFAULT 0,
+			changelog_file TEXT NOT NULL DEFAULT '',
 			acl            TEXT NOT NULL DEFAULT '',
 			memo           TEXT NOT NULL DEFAULT '',
 			created_at     TEXT NOT NULL DEFAULT '',
@@ -126,6 +147,7 @@ func migrate() {
 			key   TEXT PRIMARY KEY,
 			value TEXT NOT NULL DEFAULT ''
 		)`,
+		`INSERT OR IGNORE INTO settings(key, value) VALUES ('announcements', '[]')`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -139,6 +161,8 @@ func migrate() {
 		{"items", "maintenance", "ALTER TABLE items ADD COLUMN maintenance INTEGER NOT NULL DEFAULT 0"},
 		{"items", "maintenance_note", "ALTER TABLE items ADD COLUMN maintenance_note TEXT NOT NULL DEFAULT ''"},
 		{"items", "is_new", "ALTER TABLE items ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0"},
+		{"items", "changelog", "ALTER TABLE items ADD COLUMN changelog INTEGER NOT NULL DEFAULT 0"},
+		{"items", "changelog_file", "ALTER TABLE items ADD COLUMN changelog_file TEXT NOT NULL DEFAULT ''"},
 		{"groups", "probe", "ALTER TABLE groups ADD COLUMN probe TEXT NOT NULL DEFAULT ''"},
 	} {
 		if !tableHasColumn(col.table, col.name) {
@@ -233,21 +257,83 @@ func tableHasColumn(table, col string) bool {
 
 // defaultSettings 站点级配置默认值（视觉对齐 Sun-Panel）
 var defaultSettings = map[string]string{
-	"site_title":          "Home",
-	"docker_enabled":      "1",
-	"show_disabled":       "1",                   // 管理员首页是否置灰显示禁用卡；1=显示（便于管理核对）
-	"show_disabled_guest": "0",                   // 访客首页是否置灰显示禁用卡；0=不显示（访客看不到，仅管理员可选开）
-	"show_desc_admin":     "1",                   // 管理员首页是否显示卡片描述
-	"show_desc_user":      "1",                   // 已登录用户（非管理员）首页是否显示卡片描述
-	"show_desc_guest":     "1",                   // 游客（未登录）首页是否显示卡片描述
-	"admin_groups":        "admins",              // 拥有管理后台权限的 SSO 用户组（逗号分隔，取自 SSO 网关注入的组）
-	"known_groups":        "admins,family,guest", // 卡片「访问组」的候选组（仅作下拉提示，不限制自由填写；guest 为免登录访客身份）
-	"probe_enabled":       "0",                   // 可达性检测站点总闸：0=关闭（默认，避免自签 https 等被误判为不可达）；关闭时一律不探测，分组配置不生效
-	"auth_portal":         "",                    // SSO 认证中心地址：右上角身份 chip 点击跳转（切换/登录账号）；留空则 chip 不可点
-	"background_image":    "",                    // 壁纸地址，如 /icons/bg.jpg；留空用深色渐变兜底
-	"background_mask":     "0",                   // 壁纸上的黑色遮罩透明度 0~1
-	"background_blur":     "2",                   // 壁纸模糊 px
-	"max_width":           "1200",
+	"site_title":           "Home",
+	"docker_enabled":       "1",
+	"show_disabled":        "1",                   // 管理员首页是否置灰显示禁用卡；1=显示（便于管理核对）
+	"show_disabled_guest":  "0",                   // 访客首页是否置灰显示禁用卡；0=不显示（访客看不到，仅管理员可选开）
+	"show_desc_admin":      "1",                   // 管理员首页是否显示卡片描述
+	"show_desc_user":       "1",                   // 已登录用户（非管理员）首页是否显示卡片描述
+	"show_desc_guest":      "1",                   // 游客（未登录）首页是否显示卡片描述
+	"admin_groups":         "admins",              // 拥有管理后台权限的 SSO 用户组（逗号分隔，取自 SSO 网关注入的组）
+	"known_groups":         "admins,family,guest", // 卡片「访问组」的候选组（guest 同时代表匿名访客）
+	"probe_enabled":        "0",                   // 可达性检测站点总闸：0=关闭（默认，避免自签 https 等被误判为不可达）；关闭时一律不探测，分组配置不生效
+	"changelog_audience":   "all",                 // 旧版更新日志可见范围，保留兼容；新版按 changelog_groups 判定
+	"show_disabled_groups": "",                    // 可见禁用卡片的组（逗号分隔，guest 含匿名访客）；启动时由 migrateVisibilityGroups 初始化
+	"show_desc_groups":     "",                    // 可见卡片描述的 SSO 组；同上
+	"changelog_groups":     "",                    // 可查看更新日志的 SSO 组；同上
+	"announcements":        "[]",                  // 按用户组配置的公告列表（JSON 数组，顺序即展示顺序）
+	"visibility_v1":        "",                    // 按组显示权限的一次性迁移标记，置 1 后不再回写，避免覆盖用户清空的选择
+	"auth_portal":          "",                    // SSO 认证中心地址：右上角身份 chip 点击跳转（切换/登录账号）；留空则 chip 不可点
+	"background_image":     "",                    // 壁纸地址，如 /icons/bg.jpg；留空用深色渐变兜底
+	"background_mask":      "0",                   // 壁纸上的黑色遮罩透明度 0~1
+	"background_blur":      "2",                   // 壁纸模糊 px
+	"max_width":            "1200",
+}
+
+// migrateVisibilityGroups 把旧的「管理员 / 用户 / 访客」三档开关一次性折算成按组选择：
+//   - 旧 show_disabled / show_disabled_guest → show_disabled_groups
+//   - 旧 show_desc_admin / show_desc_user / show_desc_guest → show_desc_groups
+//   - 旧 changelog_audience → changelog_groups
+//
+// 只在首次升级执行；visibility_v1 落盘后，用户把某个组的选择清空也不会被重新填充。
+func migrateVisibilityGroups() {
+	if getSetting("visibility_v1") == "1" {
+		return
+	}
+	adminGroups := parseACL(getSetting("admin_groups"))
+	knownGroups := parseACL(getSetting("known_groups"))
+	allGroups := joinUnique(append(append([]string{}, adminGroups...), knownGroups...))
+	allWithGuest := allGroups + "," + guestGroup
+
+	disabled := []string{}
+	if getSetting("show_disabled") == "1" {
+		disabled = append(disabled, adminGroups...)
+	}
+	if getSetting("show_disabled_guest") == "1" {
+		disabled = append(disabled, strings.Split(allWithGuest, ",")...)
+	}
+
+	desc := []string{}
+	if getSetting("show_desc_admin") == "1" {
+		desc = append(desc, adminGroups...)
+	}
+	if getSetting("show_desc_user") == "1" {
+		desc = append(desc, knownGroups...)
+	}
+	if getSetting("show_desc_guest") == "1" {
+		desc = append(desc, guestGroup)
+	}
+
+	changelog := []string{}
+	if normalizeChangelogAudience(getSetting("changelog_audience")) == "admin" {
+		changelog = append(changelog, adminGroups...)
+	} else {
+		changelog = append(changelog, strings.Split(allWithGuest, ",")...)
+	}
+
+	if err := saveSettings(map[string]string{
+		"show_disabled_groups": joinUnique(disabled),
+		"show_desc_groups":     joinUnique(desc),
+		"changelog_groups":     joinUnique(changelog),
+		"visibility_v1":        "1",
+	}); err != nil {
+		log.Printf("迁移按组显示权限失败: %v", err)
+	}
+}
+
+// joinUnique 去空白、去重后用英文逗号拼接组名（parseACL 支持英文/中文逗号与空格分隔）
+func joinUnique(raw []string) string {
+	return strings.Join(parseACL(strings.Join(raw, ",")), ",")
 }
 
 // seed 首次运行写入默认设置与示例数据（库中已有分组时不重复写入）
@@ -359,18 +445,19 @@ func reorderGroups(ids []int64) error {
 // --- 卡片 ---------------------------------------------------------------
 
 const itemCols = `id, group_id, name, url, description, icon_type, icon_value,
-	container_name, lan_url, probe, sort, hidden, maintenance, maintenance_note, is_new, acl, memo, created_at, updated_at`
+	container_name, lan_url, probe, sort, hidden, maintenance, maintenance_note, is_new, changelog, changelog_file, acl, memo, created_at, updated_at`
 
 func scanItem(rows *sql.Rows) (Item, error) {
 	var it Item
-	var probe, hidden, maintenance, isNew int
+	var probe, hidden, maintenance, isNew, changelog int
 	err := rows.Scan(&it.ID, &it.GroupID, &it.Name, &it.URL, &it.Description,
 		&it.IconType, &it.IconValue, &it.ContainerName, &it.LanURL, &probe, &it.Sort, &hidden,
-		&maintenance, &it.MaintNote, &isNew, &it.ACL, &it.Memo, &it.CreatedAt, &it.UpdatedAt)
+		&maintenance, &it.MaintNote, &isNew, &changelog, &it.ChangelogFile, &it.ACL, &it.Memo, &it.CreatedAt, &it.UpdatedAt)
 	it.Probe = probe == 1
 	it.Hidden = hidden == 1
 	it.Maintenance = maintenance == 1
 	it.IsNew = isNew == 1
+	it.Changelog = changelog == 1
 	it.IconURL = it.iconURL()
 	return it, err
 }
@@ -410,11 +497,11 @@ func getItem(id int64) (*Item, error) {
 
 func createItem(it Item) (int64, error) {
 	res, err := db.Exec(`INSERT INTO items
-		(group_id, name, url, description, icon_type, icon_value, container_name, lan_url, probe, sort, hidden, maintenance, maintenance_note, is_new, acl, memo, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(group_id, name, url, description, icon_type, icon_value, container_name, lan_url, probe, sort, hidden, maintenance, maintenance_note, is_new, changelog, changelog_file, acl, memo, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.GroupID, it.Name, it.URL, it.Description, it.IconType, it.IconValue,
 		it.ContainerName, it.LanURL, boolInt(it.Probe), it.Sort, boolInt(it.Hidden),
-		boolInt(it.Maintenance), it.MaintNote, boolInt(it.IsNew), it.ACL, it.Memo, nowStr(), nowStr())
+		boolInt(it.Maintenance), it.MaintNote, boolInt(it.IsNew), boolInt(it.Changelog), it.ChangelogFile, it.ACL, it.Memo, nowStr(), nowStr())
 	if err != nil {
 		return 0, err
 	}
@@ -424,11 +511,11 @@ func createItem(it Item) (int64, error) {
 func updateItem(it Item) error {
 	_, err := db.Exec(`UPDATE items SET group_id = ?, name = ?, url = ?, description = ?,
 		icon_type = ?, icon_value = ?, container_name = ?, lan_url = ?, probe = ?, sort = ?, hidden = ?,
-		maintenance = ?, maintenance_note = ?, is_new = ?, acl = ?, memo = ?, updated_at = ?
+		maintenance = ?, maintenance_note = ?, is_new = ?, changelog = ?, changelog_file = ?, acl = ?, memo = ?, updated_at = ?
 		WHERE id = ?`,
 		it.GroupID, it.Name, it.URL, it.Description, it.IconType, it.IconValue,
 		it.ContainerName, it.LanURL, boolInt(it.Probe), it.Sort, boolInt(it.Hidden),
-		boolInt(it.Maintenance), it.MaintNote, boolInt(it.IsNew), it.ACL, it.Memo, nowStr(), it.ID)
+		boolInt(it.Maintenance), it.MaintNote, boolInt(it.IsNew), boolInt(it.Changelog), it.ChangelogFile, it.ACL, it.Memo, nowStr(), it.ID)
 	return err
 }
 
@@ -452,6 +539,27 @@ func reorderItems(groupID int64, ids []int64) error {
 }
 
 // --- 设置 ---------------------------------------------------------------
+
+// sanitizeAnnouncements 清洗公告配置：去掉空组/空内容，保持顺序与重复组（同组可配多条）。
+func sanitizeAnnouncements(list []Announcement) []Announcement {
+	out := make([]Announcement, 0, len(list))
+	for _, a := range list {
+		a.Group = strings.TrimSpace(a.Group)
+		a.Content = strings.TrimSpace(a.Content)
+		if a.Group != "" && a.Content != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func listAnnouncements() []Announcement {
+	var list []Announcement
+	if err := json.Unmarshal([]byte(getSetting("announcements")), &list); err != nil {
+		return []Announcement{}
+	}
+	return sanitizeAnnouncements(list)
+}
 
 func listSettings() (map[string]string, error) {
 	out := map[string]string{}
@@ -518,9 +626,7 @@ func parseACL(raw string) []string { return splitContainers(raw) }
 // allows 判断该卡片对当前身份是否可见：
 //   - 管理员（所属组命中 admin_groups）看全部卡片，便于核对与管理
 //   - 卡片未声明访问组（acl 留空）= 公开，所有人可见
-//   - 否则要求用户所属组与卡片访问组有交集
-//
-// 注意：不再有「未携带身份头即放行」的兜底——匿名请求组为空，只会看到公开卡
+//   - 无 SSO 身份头的匿名请求命中 guest；否则要求用户所属组与卡片访问组有交集
 func (it Item) allows(groups []string, isAdmin bool) bool {
 	if isAdmin {
 		return true
@@ -528,6 +634,14 @@ func (it Item) allows(groups []string, isAdmin bool) bool {
 	acl := parseACL(it.ACL)
 	if len(acl) == 0 {
 		return true
+	}
+	if len(groups) == 0 {
+		for _, a := range acl {
+			if a == guestGroup {
+				return true
+			}
+		}
+		return false
 	}
 	for _, a := range acl {
 		for _, g := range groups {
