@@ -302,13 +302,14 @@
   animation: spin-rot 0.7s linear infinite;
 }
 
-/* 公告跑马灯：两段相同内容首尾相接，无缝从右向左循环；两端渐隐、悬停暂停 */
+/* 公告跑马灯：从容器右缘之外起跑（起播全空，首字完整滚入），整份滚出左侧后循环；
+   起止位移由组件实测宽度写入 --announce-from / --announce-to；两端渐隐、悬停暂停 */
 @keyframes announce-marquee {
   from {
-    transform: translateX(0);
+    transform: translate3d(var(--announce-from, 100%), 0, 0);
   }
   to {
-    transform: translateX(-50%);
+    transform: translate3d(var(--announce-to, -100%), 0, 0);
   }
 }
 .announce-marquee {
@@ -329,8 +330,14 @@
   padding-right: 240px;
 }
 @media (prefers-reduced-motion: reduce) {
+  /* 不滚动时去掉两端渐隐，避免首字被遮罩吃掉 */
+  .announce-marquee {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
   .announce-track {
     animation: none;
+    transform: none;
   }
 }
 

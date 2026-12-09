@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type TouchEvent,
 } from 'react'
 import { api } from '../lib/api'
@@ -562,13 +563,44 @@ export default function HomePage() {
 
   const visible = groups.filter((g) => g.items.length > 0)
   const hasAnnouncementBar = !loading && prefs.showAnnouncements && announcements.length > 0
-  // 跑马灯时长按文案长度估算，让不同条数下的滚动速度大致一致；倍速越大时长越短
+
+  // 公告跑马灯：从「容器右缘之外」起跑（起播全空），首字完整滚入、整份滚出左侧后再循环。
+  // 起止位移按实测宽度换算，不再按字符数估算——否则首条紧贴左缘，会被两端渐隐遮罩吃掉开头。
+  const marqueeViewportRef = useRef<HTMLDivElement>(null)
+  const marqueeTrackRef = useRef<HTMLDivElement>(null)
+  const [marqueeSpan, setMarqueeSpan] = useState({ from: 0, to: 0 })
+
+  useEffect(() => {
+    if (!hasAnnouncementBar) {
+      setMarqueeSpan((prev) => (prev.from === 0 && prev.to === 0 ? prev : { from: 0, to: 0 }))
+      return
+    }
+    const vp = marqueeViewportRef.current
+    const track = marqueeTrackRef.current
+    if (!vp || !track) return
+    const seg = track.firstElementChild as HTMLElement | null
+    const measure = () => {
+      const boxW = vp.clientWidth
+      const segW = seg ? seg.getBoundingClientRect().width : track.getBoundingClientRect().width
+      if (!boxW || !segW) return
+      setMarqueeSpan((prev) =>
+        prev.from === boxW && prev.to === -segW ? prev : { from: boxW, to: -segW },
+      )
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(vp)
+    if (seg) ro.observe(seg)
+    return () => ro.disconnect()
+  }, [hasAnnouncementBar, announcements])
+
+  // 位移 = 容器宽度 + 内容宽度；按 55px/s 折算时长，倍速越大时长越短
   const marqueeDuration = useMemo(() => {
-    const chars = announcements.reduce((sum, a) => sum + a.content.length, 0)
-    const width = chars * 13 + announcements.length * 64 + 240
-    const seconds = Math.min(120, Math.max(20, width / 55))
+    const span = marqueeSpan.from - marqueeSpan.to
+    if (span <= 0) return '40s'
+    const seconds = Math.min(120, Math.max(20, span / 55))
     return `${(seconds / prefs.announcementSpeed).toFixed(1)}s`
-  }, [announcements, prefs.announcementSpeed])
+  }, [marqueeSpan, prefs.announcementSpeed])
 
   return (
     <>
@@ -596,21 +628,29 @@ export default function HomePage() {
                 <Icon name="announce" size={13} />
                 <span className="max-[500px]:hidden">公告</span>
               </span>
-              <div className="announce-marquee relative min-w-0 flex-1 overflow-hidden">
-                <div className="announce-track flex w-max" style={{ animationDuration: marqueeDuration }}>
-                  {[0, 1].map((copy) => (
-                    <div
-                      key={copy}
-                      className="announce-seg flex flex-none items-center"
-                      aria-hidden={copy === 1 ? true : undefined}
-                    >
-                      {announcements.map((a, i) => (
-                        <span key={`${copy}-${i}`} className="announce-item whitespace-nowrap text-[13px]">
-                          {a.content}
-                        </span>
-                      ))}
-                    </div>
-                  ))}
+              <div
+                ref={marqueeViewportRef}
+                className="announce-marquee relative min-w-0 flex-1 overflow-hidden"
+              >
+                <div
+                  ref={marqueeTrackRef}
+                  className="announce-track flex w-max"
+                  style={
+                    {
+                      '--announce-from': `${marqueeSpan.from}px`,
+                      '--announce-to': `${marqueeSpan.to}px`,
+                      animationDuration: marqueeDuration,
+                      visibility: marqueeSpan.to < 0 ? undefined : 'hidden',
+                    } as CSSProperties
+                  }
+                >
+                  <div className="announce-seg flex flex-none items-center">
+                    {announcements.map((a, i) => (
+                      <span key={i} className="announce-item whitespace-nowrap text-[13px]">
+                        {a.content}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
